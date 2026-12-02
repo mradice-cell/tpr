@@ -3,12 +3,16 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Compartí tu foto · Terminal Puerto Rosario</title>
+  <title>Compartí tus fotos · Terminal Puerto Rosario</title>
   <link rel="icon" href="/assets/logo-color.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/estilos.css">
+  <style>
+    .progreso { height: 10px; background: #dfe5ee; border-radius: 999px; overflow: hidden; margin-top: 16px; }
+    .progreso #barra { height: 100%; width: 0%; background: var(--celeste); transition: width 0.3s; }
+  </style>
 </head>
 <body>
 
@@ -19,21 +23,22 @@
 
   <main class="contenedor">
     <section class="tarjeta">
-      <h1>Compartí tu foto</h1>
+      <h1>Compartí tus fotos</h1>
       <div class="linea-dorada"></div>
-      <p>Sacate una foto o elegí una de tu galería. Después de revisarla, el equipo la incluirá en la presentación del evento.</p>
+      <p>Podés elegir una o varias fotos de tu galería (hasta 40 por vez). Después de revisarlas, el equipo las incluirá en la presentación del evento.</p>
 
       <form id="form-subida" novalidate>
-        <label class="campo" for="archivo">Tu foto (JPG, PNG o WEBP · máximo 5 MB)</label>
-        <input type="file" id="archivo" accept="image/jpeg,image/png,image/webp">
-
-        <img id="vista-previa" class="vista-previa oculto" alt="Vista previa de tu foto">
+        <label class="campo" for="archivo">Tus fotos (JPG, PNG o WEBP · hasta 5 MB cada una)</label>
+        <input type="file" id="archivo" accept="image/jpeg,image/png,image/webp" multiple>
+        <p id="resumen" class="subtitulo" style="margin:10px 0 0;"></p>
 
         <label class="campo" for="nombre">Tu nombre (opcional)</label>
         <input type="text" id="nombre" maxlength="60" placeholder="Ej.: Ana, de Logística">
 
+        <div class="progreso oculto" id="progreso"><div id="barra"></div></div>
+
         <div class="acciones">
-          <button type="submit" class="boton grande" id="boton-enviar" disabled>Enviar foto</button>
+          <button type="submit" class="boton grande" id="boton-enviar" disabled>Enviar fotos</button>
         </div>
         <p id="mensaje" class="mensaje" role="status" aria-live="polite"></p>
       </form>
