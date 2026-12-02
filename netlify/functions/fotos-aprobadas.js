@@ -9,7 +9,12 @@ export const handler = async (event) => {
   const metas = await listarMetas(fotosStore());
   const fotos = metas
     .filter((m) => m.estado === "aprobada")
-    .map((m) => ({ id: m.id, url: `/api/imagen?id=${encodeURIComponent(m.id)}` }));
+    .map((m) => ({
+      id: m.id,
+      url: `/api/imagen?id=${encodeURIComponent(m.id)}`,
+      // proporción ancho / alto (null si la foto es anterior a esta versión)
+      ar: m.ancho && m.alto ? +(m.ancho / m.alto).toFixed(4) : null,
+    }));
 
   return respuesta(200, { fotos });
 };
