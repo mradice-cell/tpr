@@ -5,6 +5,8 @@
   const ACTUALIZAR_MS = 20000;       // cada cuánto se buscan fotos nuevas aprobadas
   const ALTURA_CARRIL = 240;         // altura aproximada de cada carril en px
   const VEL_MIN = 30, VEL_MAX = 70;  // velocidad en px por segundo
+  const ANCHO_MAX_FOTO = 0.38;       // ninguna foto ocupa más del 38% del ancho
+  const AR_POR_DEFECTO = 0.8;        // proporción 4:5 si la foto no tiene dimensiones guardadas
 
   const vistaLogin = document.getElementById("vista-login");
   const vistaPanel = document.getElementById("vista-panel");
@@ -16,10 +18,10 @@
   const escenario = document.getElementById("escenario");
 
   let token = sessionStorage.getItem(CLAVE_TOKEN);
-  let aprobadas = [];        // [{id, url}] fotos aprobadas
+  let aprobadas = [];        // [{id, url, ar}] fotos aprobadas
   let cola = [];             // fotos pendientes de mostrar en esta vuelta
   let carriles = [];
-  let W = 0, H = 0, cardH = 0;
+  let W = 0, H = 0;
   let presentando = false;
   let rafId = 0, ultimoT = 0, ultimoLogo = 0, logoPendiente = false;
   let temporizadores = [];
@@ -49,7 +51,11 @@
     if (!token) return;
     try {
       const r = await TPR.api("/api/fotos-aprobadas", { token });
-      aprobadas = r.fotos || [];
+      aprobadas = (r.fotos || []).map((f) => ({
+        id: f.id,
+        url: f.url,
+        ar: f.ar || AR_POR_DEFECTO,
+      }));
       cola = []; // así las fotos nuevas entran en la siguiente vuelta
       contador.textContent = aprobadas.length;
       actualizarMensajeVacio();
@@ -64,35 +70,45 @@
     return cola.shift();
   }
 
-  // ---------- Carriles ----------
-  function anchoDe(esLogo) {
-    return esLogo ? cardH * 2.2 : cardH * 0.8;
+  // ---------- Tamaños ----------
+  // Cada foto tiene un alto distinto dentro del carril; el ancho sale de su proporción original
+  function tamanoFoto(ar, laneH) {
+    let h = laneH * 0.92 * (0.6 + 0.4 * Math.random());
+    let w = h * ar;
+    const maxW = W * ANCHO_MAX_FOTO;
+    if (w > maxW) { w = maxW; h = w / ar; }
+    return { w, h };
+  }
+
+  function tamanoLogo(laneH) {
+    const h = laneH * 0.8;
+    return { w: h * 2.2, h };
   }
 
   function hayLogoEnPantalla() {
     return carriles.some((l) => l.items.some((i) => i.esLogo));
   }
 
-  function crearItem(lane, x, esLogo) {
+  // ---------- Carriles ----------
+  function crearItem(lane, x, esLogo, foto, d) {
     const el = document.createElement("div");
-    const w = anchoDe(esLogo);
     if (esLogo) {
       el.className = "item logo";
-      el.style.fontSize = cardH * 0.1 + "px";
+      el.style.fontSize = d.h * 0.1 + "px";
       el.innerHTML = '<img src="' + LOGO_SRC + '" alt="TPR"><span>Un socio en quien confiar</span>';
     } else {
       el.className = "item";
-      const foto = siguienteFoto();
       const img = document.createElement("img");
       img.src = foto.url;
       img.alt = "";
       el.appendChild(img);
     }
-    el.style.width = w + "px";
-    el.style.height = cardH + "px";
-    el.style.transform = "translate3d(" + x + "px," + lane.y + "px,0)";
+    el.style.width = d.w + "px";
+    el.style.height = d.h + "px";
+    const y = lane.yc - d.h / 2;
+    el.style.transform = "translate3d(" + x + "px," + y + "px,0)";
     escenario.appendChild(el);
-    const item = { el, x, w, esLogo };
+    const item = { el, x, y, w: d.w, h: d.h, esLogo };
     lane.items.push(item);
     return item;
   }
@@ -102,25 +118,38 @@
     for (let k = 0; k < 30; k++) {
       const esLogo = logoPendiente && !hayLogoEnPantalla() && Math.random() < 0.5;
       if (!esLogo && aprobadas.length === 0) break;
-      const w = anchoDe(esLogo);
+
+      let foto = null, d;
+      if (esLogo) {
+        d = tamanoLogo(lane.laneH);
+      } else {
+        foto = siguienteFoto();
+        d = tamanoFoto(foto.ar, lane.laneH);
+      }
+
       const gap = 60 + Math.random() * 140;
-      let x;
+      let x, entra = true;
       if (lane.dir < 0) {
         if (lane.items.length) {
           x = Math.max(...lane.items.map((i) => i.x + i.w)) + gap;
-          if (x >= W) break;
+          entra = x < W;
         } else {
           x = W + gap;
         }
       } else {
         if (lane.items.length) {
-          x = Math.min(...lane.items.map((i) => i.x)) - gap - w;
-          if (x + w <= 0) break;
+          x = Math.min(...lane.items.map((i) => i.x)) - gap - d.w;
+          entra = x + d.w > 0;
         } else {
-          x = -w - gap;
+          x = -d.w - gap;
         }
       }
-      crearItem(lane, x, esLogo);
+
+      if (!entra) {
+        if (foto) cola.unshift(foto); // la foto no se gasta: vuelve a la cola
+        break;
+      }
+      crearItem(lane, x, esLogo, foto, d);
       if (esLogo) logoPendiente = false;
     }
   }
@@ -129,7 +158,7 @@
     for (const lane of carriles) {
       for (const it of lane.items) {
         it.x += lane.dir * lane.v * dt;
-        it.el.style.transform = "translate3d(" + it.x.toFixed(1) + "px," + lane.y + "px,0)";
+        it.el.style.transform = "translate3d(" + it.x.toFixed(1) + "px," + it.y + "px,0)";
       }
       lane.items = lane.items.filter((it) => {
         const fuera = lane.dir < 0 ? it.x + it.w < -30 : it.x > W + 30;
@@ -146,11 +175,11 @@
     escenario.querySelectorAll(".item").forEach((e) => e.remove());
     const n = Math.max(3, Math.round(H / ALTURA_CARRIL));
     const laneH = H / n;
-    cardH = laneH * 0.8;
     carriles = [];
     for (let i = 0; i < n; i++) {
       carriles.push({
-        y: i * laneH + (laneH - cardH) / 2,
+        yc: i * laneH + laneH / 2,
+        laneH,
         dir: i % 2 === 0 ? -1 : 1,
         v: VEL_MIN + Math.random() * (VEL_MAX - VEL_MIN),
         items: [],

@@ -1,32 +1,36 @@
 (function () {
   const form = document.getElementById("form-subida");
   const archivo = document.getElementById("archivo");
-  const vista = document.getElementById("vista-previa");
   const nombre = document.getElementById("nombre");
   const boton = document.getElementById("boton-enviar");
   const mensaje = document.getElementById("mensaje");
+  const resumen = document.getElementById("resumen");
+  const progreso = document.getElementById("progreso");
+  const barra = document.getElementById("barra");
 
-  let imagenComprimida = null;
+  const MAX_FOTOS = 40;
+  const TIPOS = ["image/jpeg", "image/png", "image/webp"];
+  let seleccion = [];
 
   function mostrar(texto, tipo) {
     mensaje.textContent = texto;
     mensaje.className = "mensaje " + (tipo || "");
   }
 
-  // Redimensiona y comprime la foto en el navegador para que la subida sea rápida
   function cargarImagen(file) {
     return new Promise((resolver, rechazar) => {
       const url = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => { URL.revokeObjectURL(url); resolver(img); };
-      img.onerror = () => { URL.revokeObjectURL(url); rechazar(new Error("No pudimos leer esa imagen.")); };
+      img.onerror = () => { URL.revokeObjectURL(url); rechazar(new Error("no pudimos leer la imagen")); };
       img.src = url;
     });
   }
 
-  async function comprimir(file, ladoMaximo, calidad) {
+  // Reduce la foto en el navegador y devuelve también sus dimensiones (para respetar su proporción)
+  async function comprimir(file) {
     const img = await cargarImagen(file);
-    const escala = Math.min(1, ladoMaximo / Math.max(img.width, img.height));
+    const escala = Math.min(1, 1600 / Math.max(img.width, img.height));
     const ancho = Math.round(img.width * escala);
     const alto = Math.round(img.height * escala);
     const canvas = document.createElement("canvas");
@@ -36,57 +40,76 @@
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, ancho, alto);
     ctx.drawImage(img, 0, 0, ancho, alto);
-    return canvas.toDataURL("image/jpeg", calidad);
+    return { imagen: canvas.toDataURL("image/jpeg", 0.85), ancho, alto };
   }
 
-  archivo.addEventListener("change", async () => {
-    imagenComprimida = null;
-    boton.disabled = true;
+  archivo.addEventListener("change", () => {
+    const todos = Array.from(archivo.files || []);
+    const validos = todos.filter((f) => TIPOS.includes(f.type));
     mostrar("");
-    const file = archivo.files && archivo.files[0];
-    if (!file) { vista.classList.add("oculto"); return; }
 
-    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
-      vista.classList.add("oculto");
-      mostrar("Ese formato no está permitido. Usá JPG, PNG o WEBP.", "error");
-      archivo.value = "";
-      return;
+    if (validos.length !== todos.length) {
+      mostrar("Algunos archivos no son JPG, PNG o WEBP y no se van a subir.", "error");
+    }
+    if (validos.length > MAX_FOTOS) {
+      mostrar("Podés subir hasta " + MAX_FOTOS + " fotos por vez. Se tomaron las primeras " + MAX_FOTOS + ".", "error");
     }
 
-    try {
-      mostrar("Preparando tu foto…");
-      imagenComprimida = await comprimir(file, 1600, 0.85);
-      vista.src = imagenComprimida;
-      vista.classList.remove("oculto");
-      boton.disabled = false;
-      mostrar("");
-    } catch (e) {
-      vista.classList.add("oculto");
-      mostrar(e.message, "error");
-    }
+    seleccion = validos.slice(0, MAX_FOTOS);
+    resumen.textContent = seleccion.length
+      ? seleccion.length + (seleccion.length === 1 ? " foto lista para enviar" : " fotos listas para enviar")
+      : "";
+    boton.disabled = seleccion.length === 0;
   });
 
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    if (!imagenComprimida) {
-      mostrar("Primero elegí una foto.", "error");
+    if (seleccion.length === 0) {
+      mostrar("Primero elegí una o más fotos.", "error");
       return;
     }
 
     boton.disabled = true;
-    mostrar("Enviando tu foto…");
-    try {
-      const r = await TPR.api("/api/subir", {
-        metodo: "POST",
-        cuerpo: { imagen: imagenComprimida, nombre: nombre.value.trim() },
-      });
-      mostrar(r.mensaje || "¡Gracias! Tu foto fue enviada.", "ok");
-      form.reset();
-      vista.classList.add("oculto");
-      imagenComprimida = null;
-    } catch (e) {
-      mostrar(e.message, "error");
-      boton.disabled = false;
+    archivo.disabled = true;
+    progreso.classList.remove("oculto");
+    barra.style.width = "0%";
+
+    const total = seleccion.length;
+    let enviadas = 0;
+    const fallidas = [];
+
+    for (let i = 0; i < total; i++) {
+      mostrar("Enviando " + (i + 1) + " de " + total + "…");
+      try {
+        const foto = await comprimir(seleccion[i]);
+        await TPR.api("/api/subir", {
+          metodo: "POST",
+          cuerpo: {
+            imagen: foto.imagen,
+            ancho: foto.ancho,
+            alto: foto.alto,
+            nombre: nombre.value.trim(),
+          },
+        });
+        enviadas++;
+      } catch (e) {
+        fallidas.push(seleccion[i].name + " (" + e.message + ")");
+      }
+      barra.style.width = Math.round(((i + 1) / total) * 100) + "%";
     }
+
+    if (fallidas.length === 0) {
+      mostrar("¡Listo! Enviamos " + enviadas + (enviadas === 1 ? " foto" : " fotos") + ". Van a ser revisadas antes de proyectarse.", "ok");
+    } else {
+      mostrar("Se enviaron " + enviadas + " de " + total + ". No se pudieron subir: " + fallidas.join(", "), "error");
+    }
+
+    // Limpia el formulario para una nueva tanda
+    form.reset();
+    seleccion = [];
+    resumen.textContent = "";
+    archivo.disabled = false;
+    boton.disabled = true;
+    setTimeout(() => progreso.classList.add("oculto"), 1500);
   });
 })();
