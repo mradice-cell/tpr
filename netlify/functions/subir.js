@@ -30,12 +30,18 @@ export const handler = async (event) => {
 
   const id = crypto.randomUUID();
   const nombre = String(datos.nombre || "").replace(/[<>]/g, "").trim().slice(0, 60);
+  // Dimensiones de la foto (se usan en la presentación para respetar su proporción)
+  const ancho = Math.round(Number(datos.ancho));
+  const alto = Math.round(Number(datos.alto));
+  const dimensionesValidas = ancho > 0 && ancho < 20000 && alto > 0 && alto < 20000;
   const meta = {
     id,
     estado: "pendiente", // pendiente → aprobada | rechazada
     fecha: new Date().toISOString(),
     tipo,
     nombre,
+    ancho: dimensionesValidas ? ancho : null,
+    alto: dimensionesValidas ? alto : null,
   };
 
   const store = fotosStore();
