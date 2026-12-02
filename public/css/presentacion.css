@@ -13,11 +13,12 @@
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.4);
   background: #1b3969;
 }
+/* La foto se muestra completa, sin recortes: el marco ya tiene su proporción */
 .item img {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 
 /* Tarjeta del logo TPR: aparece cada tanto y cruza la pantalla como una foto más */
