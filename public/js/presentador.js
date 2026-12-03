@@ -1,12 +1,17 @@
 (function () {
   const CLAVE_TOKEN = "tpr_token_presentador";
   const LOGO_SRC = "/assets/logo-blanco.png";
-  const LOGO_CADA_MS = 15000;        // cada cuánto entra el logo
-  const ACTUALIZAR_MS = 20000;       // cada cuánto se buscan fotos nuevas aprobadas
-  const ALTURA_CARRIL = 240;         // altura aproximada de cada carril en px
-  const VEL_MIN = 30, VEL_MAX = 70;  // velocidad en px por segundo
-  const ANCHO_MAX_FOTO = 0.38;       // ninguna foto ocupa más del 38% del ancho
-  const AR_POR_DEFECTO = 0.8;        // proporción 4:5 si la foto no tiene dimensiones guardadas
+  const ACTUALIZAR_MS = 20000;        // cada cuánto se buscan fotos nuevas aprobadas
+  const FILAS = 2;                    // dos filas que ocupan toda la pantalla
+  const LLENO = 0.92;                 // cada foto ocupa este % del alto de su fila
+  const MAX_ANCHO_FRAC = 0.45;        // ninguna foto ocupa más del 45% del ancho
+  const GAP = 40;                     // espacio entre fotos de una misma fila (px)
+  const VEL_MIN = 50, VEL_MAX = 100;  // velocidad en px por segundo
+  const ENTRADA_MS = 700;             // cada cuánto puede entrar una foto nueva
+  const LOGO_MIN_MS = 45000;          // el logo aparece entre 45 y 90 segundos
+  const LOGO_MAX_MS = 90000;
+  const MAX_ITEMS = 24;
+  const AR_POR_DEFECTO = 0.8;         // proporción 4:5 si la foto no tiene dimensiones guardadas
 
   const vistaLogin = document.getElementById("vista-login");
   const vistaPanel = document.getElementById("vista-panel");
@@ -20,10 +25,12 @@
   let token = sessionStorage.getItem(CLAVE_TOKEN);
   let aprobadas = [];        // [{id, url, ar}] fotos aprobadas
   let cola = [];             // fotos pendientes de mostrar en esta vuelta
-  let carriles = [];
+  let filas = [];            // [{i, dir, items}] cada fila con sus elementos
   let W = 0, H = 0;
   let presentando = false;
-  let rafId = 0, ultimoT = 0, ultimoLogo = 0, logoPendiente = false;
+  let rafId = 0, ultimoT = 0;
+  let ultimaEntrada = 0, ultimoLogoT = 0;
+  let proximoLogoMs = 0;
   let temporizadores = [];
   let wakeLock = null;
 
@@ -65,32 +72,44 @@
     }
   }
 
-  function siguienteFoto() {
-    if (!cola.length) cola = TPR.barajar(aprobadas);
-    return cola.shift();
+  // Devuelve la próxima foto sin sacarla de la cola (se saca recién cuando entra)
+  function proximaFoto() {
+    if (!cola.length) cola = TPR.barajar(aprobadas.slice());
+    return cola[0];
   }
 
   // ---------- Tamaños ----------
-  // Cada foto tiene un alto distinto dentro del carril; el ancho sale de su proporción original
-  function tamanoFoto(ar, laneH) {
-    let h = laneH * 0.92 * (0.6 + 0.4 * Math.random());
+  // La foto llena el alto de su fila; el ancho sale de su proporción, así nunca se recorta
+  function tamanoFoto(ar) {
+    const alturaFila = H / FILAS;
+    let h = alturaFila * LLENO;
     let w = h * ar;
-    const maxW = W * ANCHO_MAX_FOTO;
+    const maxW = W * MAX_ANCHO_FRAC;
     if (w > maxW) { w = maxW; h = w / ar; }
     return { w, h };
   }
 
-  function tamanoLogo(laneH) {
-    const h = laneH * 0.8;
+  function tamanoLogo() {
+    const h = (H / FILAS) * 0.8;
     return { w: h * 2.2, h };
   }
 
   function hayLogoEnPantalla() {
-    return carriles.some((l) => l.items.some((i) => i.esLogo));
+    return filas.some((f) => f.items.some((i) => i.esLogo));
   }
 
-  // ---------- Carriles ----------
-  function crearItem(lane, x, esLogo, foto, d) {
+  function activos() {
+    return filas.reduce((n, f) => n + f.items.length, 0);
+  }
+
+  // ¿Se puede agregar un elemento al borde de entrada de la fila sin pegarse al que ya está?
+  function hayLugar(fila) {
+    if (!fila.items.length) return true;
+    if (fila.dir > 0) return Math.min(...fila.items.map((i) => i.x)) >= GAP;
+    return Math.max(...fila.items.map((i) => i.x + i.w)) <= W - GAP;
+  }
+
+  function crearItem(fila, x, esLogo, foto, d) {
     const el = document.createElement("div");
     if (esLogo) {
       el.className = "item logo";
@@ -105,88 +124,92 @@
     }
     el.style.width = d.w + "px";
     el.style.height = d.h + "px";
-    const y = lane.yc - d.h / 2;
+    const y = fila.i * (H / FILAS) + (H / FILAS - d.h) / 2;
     el.style.transform = "translate3d(" + x + "px," + y + "px,0)";
     escenario.appendChild(el);
-    const item = { el, x, y, w: d.w, h: d.h, esLogo };
-    lane.items.push(item);
+    const item = { el, x, y, w: d.w, h: d.h, esLogo, v: 0 };
+    fila.items.push(item);
     return item;
   }
 
-  // Agrega elementos por el borde de entrada del carril (derecha o izquierda según la dirección)
-  function reponer(lane) {
-    for (let k = 0; k < 30; k++) {
-      const esLogo = logoPendiente && !hayLogoEnPantalla() && Math.random() < 0.5;
-      if (!esLogo && aprobadas.length === 0) break;
-
-      let foto = null, d;
-      if (esLogo) {
-        d = tamanoLogo(lane.laneH);
-      } else {
-        foto = siguienteFoto();
-        d = tamanoFoto(foto.ar, lane.laneH);
-      }
-
-      const gap = 60 + Math.random() * 140;
-      let x, entra = true;
-      if (lane.dir < 0) {
-        if (lane.items.length) {
-          x = Math.max(...lane.items.map((i) => i.x + i.w)) + gap;
-          entra = x < W;
-        } else {
-          x = W + gap;
-        }
-      } else {
-        if (lane.items.length) {
-          x = Math.min(...lane.items.map((i) => i.x)) - gap - d.w;
-          entra = x + d.w > 0;
-        } else {
-          x = -d.w - gap;
-        }
-      }
-
-      if (!entra) {
-        if (foto) cola.unshift(foto); // la foto no se gasta: vuelve a la cola
-        break;
-      }
-      crearItem(lane, x, esLogo, foto, d);
-      if (esLogo) logoPendiente = false;
+  function entrar(ahora) {
+    if (activos() >= MAX_ITEMS) return;
+    const esLogo = ahora - ultimoLogoT >= proximoLogoMs && !hayLogoEnPantalla();
+    let foto = null, d;
+    if (esLogo) {
+      d = tamanoLogo();
+    } else {
+      if (!aprobadas.length) return;
+      foto = proximaFoto();
+      d = tamanoFoto(foto.ar);
     }
+    // Busca una fila libre, empezando por una al azar
+    const orden = TPR.barajar(filas.slice());
+    const fila = orden.find(hayLugar);
+    if (!fila) return; // no hay lugar ahora: se reintenta en el próximo ciclo
+    const x = fila.dir > 0 ? -d.w : W;
+    const item = crearItem(fila, x, esLogo, foto, d);
+    item.v = (VEL_MIN + Math.random() * (VEL_MAX - VEL_MIN)) * fila.dir;
+    if (esLogo) {
+      ultimoLogoT = ahora;
+      proximoLogoMs = LOGO_MIN_MS + Math.random() * (LOGO_MAX_MS - LOGO_MIN_MS);
+    } else {
+      cola.shift();
+    }
+    ultimaEntrada = ahora;
   }
 
+  // Mueve los elementos y evita que una foto más rápida alcance a la de adelante
   function avanzar(dt) {
-    for (const lane of carriles) {
-      for (const it of lane.items) {
-        it.x += lane.dir * lane.v * dt;
-        it.el.style.transform = "translate3d(" + it.x.toFixed(1) + "px," + it.y + "px,0)";
+    for (const fila of filas) {
+      for (const it of fila.items) it.x += it.v * dt;
+      const delanteOrden = fila.items.slice().sort((p, q) => (q.x - p.x) * fila.dir);
+      for (let k = 1; k < delanteOrden.length; k++) {
+        const atras = delanteOrden[k], delante = delanteOrden[k - 1];
+        if (fila.dir > 0) {
+          const max = delante.x - GAP - atras.w;
+          if (atras.x > max) { atras.x = max; atras.v = delante.v; }
+        } else {
+          const min = delante.x + delante.w + GAP;
+          if (atras.x < min) { atras.x = min; atras.v = delante.v; }
+        }
       }
-      lane.items = lane.items.filter((it) => {
-        const fuera = lane.dir < 0 ? it.x + it.w < -30 : it.x > W + 30;
+      fila.items = fila.items.filter((it) => {
+        const fuera = fila.dir > 0 ? it.x > W + 30 : it.x + it.w < -30;
         if (fuera) it.el.remove();
         return !fuera;
       });
-      reponer(lane);
+      for (const it of fila.items) {
+        it.el.style.transform = "translate3d(" + it.x.toFixed(1) + "px," + it.y + "px,0)";
+      }
     }
+  }
+
+  function paso(dt, ahora) {
+    avanzar(dt);
+    if (ahora - ultimaEntrada >= ENTRADA_MS) entrar(ahora);
   }
 
   function montar() {
     W = escenario.clientWidth;
     H = escenario.clientHeight;
     escenario.querySelectorAll(".item").forEach((e) => e.remove());
-    const n = Math.max(3, Math.round(H / ALTURA_CARRIL));
-    const laneH = H / n;
-    carriles = [];
-    for (let i = 0; i < n; i++) {
-      carriles.push({
-        yc: i * laneH + laneH / 2,
-        laneH,
-        dir: i % 2 === 0 ? -1 : 1,
-        v: VEL_MIN + Math.random() * (VEL_MAX - VEL_MIN),
-        items: [],
-      });
+    filas = [];
+    for (let i = 0; i < FILAS; i++) {
+      filas.push({ i, dir: i % 2 === 0 ? 1 : -1, items: [] });
     }
-    // Precalentado: simula ~40 segundos para que los carriles ya estén llenos al empezar
-    for (let s = 0; s < 400; s++) avanzar(0.1);
+    // Precalentado: simula unos 40 segundos para que las filas estén llenas al empezar
+    let virtual = 0;
+    ultimoLogoT = 0;
+    ultimaEntrada = 0;
+    proximoLogoMs = LOGO_MIN_MS + Math.random() * (LOGO_MAX_MS - LOGO_MIN_MS);
+    for (let s = 0; s < 400; s++) {
+      virtual += 100;
+      paso(0.1, virtual);
+    }
+    const ahora = performance.now();
+    ultimoLogoT = ahora;
+    ultimaEntrada = ahora;
     actualizarMensajeVacio();
   }
 
@@ -207,11 +230,7 @@
   function frame(t) {
     const dt = Math.min(0.05, (t - ultimoT) / 1000);
     ultimoT = t;
-    avanzar(dt);
-    if (t - ultimoLogo >= LOGO_CADA_MS) {
-      ultimoLogo = t;
-      logoPendiente = true;
-    }
+    paso(dt, performance.now());
     rafId = requestAnimationFrame(frame);
   }
 
@@ -231,7 +250,6 @@
     montar();
 
     ultimoT = performance.now();
-    ultimoLogo = ultimoT;
     rafId = requestAnimationFrame(frame);
     temporizadores.push(setInterval(cargarFotos, ACTUALIZAR_MS));
   }
@@ -241,7 +259,7 @@
     cancelAnimationFrame(rafId);
     temporizadores.forEach((t) => clearInterval(t));
     temporizadores = [];
-    carriles = [];
+    filas = [];
     escenario.querySelectorAll(".item, .sin-fotos").forEach((e) => e.remove());
     escenario.classList.add("oculto");
     if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
